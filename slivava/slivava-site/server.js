@@ -1,63 +1,82 @@
+
 const express = require("express");
-const Database = require("better-sqlite3");
+const { Pool } = require("pg");
 const crypto = require("crypto");
 const path = require("path");
 
 const app = express();
-const db = new Database(process.env.DB_FILE || "slivy.db");
-const PORT = process.env.PORT || 3000;
-const IP_SECRET = process.env.IP_HASH_SECRET;
+const port = process.env.PORT || 3000;
 
-if (!IP_SECRET) {
-  console.error("Set IP_HASH_SECRET to a long random secret before starting.");
+if (!process.env.DATABASE_URL || !process.env.IP_HASH_SECRET) {
+  console.error("Нужно задать DATABASE_URL и IP_HASH_SECRET");
   process.exit(1);
 }
 
-// If deploying behind a trusted reverse proxy, configure this for your host.
-// Do not blindly trust arbitrary forwarded headers on a public server.
 app.set("trust proxy", 1);
-app.use(express.json({ limit: "10kb" }));
+app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS slivy (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ip_hash TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-`);
-
-function getClientIp(req) {
-  return req.ip || req.socket.remoteAddress || "unknown";
-}
-function hashIp(ip) {
-  return crypto.createHmac("sha256", IP_SECRET).update(ip).digest("hex");
-}
-
-app.get("/api/count", (req, res) => {
-  const row = db.prepare("SELECT COUNT(*) AS count FROM slivy").get();
-  res.json({ count: row.count });
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false }
 });
 
-app.post("/api/join", (req, res) => {
-  const ipHash = hashIp(getClientIp(req));
+async function initializeDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS votes (
+      id BIGSERIAL PRIMARY KEY,
+      ip_hash TEXT NOT NULL UNIQUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+function hashIp(ip) {
+  return crypto.createHmac("sha256", process.env.IP_HASH_SECRET)
+    .update(ip || "unknown")
+    .digest("hex");
+}
+
+app.get("/api/count", async (_req, res) => {
   try {
-    db.prepare("INSERT INTO slivy (ip_hash) VALUES (?)").run(ipHash);
-    const row = db.prepare("SELECT COUNT(*) AS count FROM slivy").get();
-    res.status(201).json({ ok: true, count: row.count });
+    const result = await pool.query("SELECT COUNT(*)::int AS count FROM votes");
+    res.json({ count: result.rows[0].count });
   } catch (error) {
-    if (String(error.code).startsWith("SQLITE_CONSTRAINT")) {
-      const row = db.prepare("SELECT COUNT(*) AS count FROM slivy").get();
-      return res.status(409).json({
-        ok: false,
-        alreadyJoined: true,
-        count: row.count,
-        message: "с этого IP уже нажимали"
-      });
-    }
     console.error(error);
-    res.status(500).json({ ok: false, message: "что-то сломалось на сервере" });
+    res.status(500).json({ error: "Не удалось получить счетчик" });
   }
 });
 
-app.listen(PORT, () => console.log(`Slivava is running on port ${PORT}`));
+app.post("/api/join", async (req, res) => {
+  try {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const result = await pool.query(
+      "INSERT INTO votes (ip_hash) VALUES ($1) ON CONFLICT (ip_hash) DO NOTHING RETURNING id",
+      [hashIp(ip)]
+    );
+    const count = await pool.query("SELECT COUNT(*)::int AS count FROM votes");
+    res.json({
+      joined: result.rowCount === 1,
+      count: count.rows[0].count
+    });
+  } catch (error) {
+    console.error(error);
+    res.status(500).json({ error: "Не удалось сохранить голос" });
+  }
+});
+
+app.get("*", (_req, res) => {
+  res.sendFile(path.join(__dirname, "public", "index.html"));
+});
+
+initializeDatabase()
+  .then(() => app.listen(port, () => console.log(`Сайт запущен на порту ${port}`)))
+  .catch(error => {
+    console.error("Не удалось подключиться к Neon:", error);
+    process.exit(1);
+  });
+
+process.on("SIGTERM", async () => {
+  await pool.end();
+  process.exit(0);
+});
