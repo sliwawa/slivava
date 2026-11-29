@@ -1,10 +1,13 @@
 {
-  "name": "slivava-com",
+  "name": "slivava",
   "version": "1.0.0",
   "private": true,
-  "scripts": { "start": "node server.js" },
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
   "dependencies": {
-    "better-sqlite3": "^11.8.1",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "pg": "^8.13.1"
   }
 }
