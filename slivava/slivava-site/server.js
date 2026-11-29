@@ -49,7 +49,7 @@ app.get("/api/count", async (_req, res) => {
 
 app.post("/api/join", async (req, res) => {
   try {
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = (req.get("cf-connecting-ip") || req.ip || req.socket.remoteAddress || "unknown").trim();
     const result = await pool.query(
       "INSERT INTO votes (ip_hash) VALUES ($1) ON CONFLICT (ip_hash) DO NOTHING RETURNING id",
       [hashIp(ip)]
